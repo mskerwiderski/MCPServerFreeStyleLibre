@@ -157,3 +157,75 @@ def test_the_current_sensor_moves_out_of_libre_accounts(tmp_path, monkeypatch):
         ("0M00ABCDEF", 1790000000, "llu", 4, 60, 1790500000)]
     acc = libre.account(7)
     assert acc["patient_id"] == PATIENT and "sensor_serial" not in acc
+
+
+def test_a_sensor_followed_by_another_ended_full_or_early(user_id):
+    users.set_history_months(user_id, 0)
+    now = int(time.time())
+    a = now - 30 * DAY                                        # runs its 15 days
+    b = a + 15 * DAY + 2 * 3600                               # stops after 6 days
+    sensors.seen(user_id, "0M00AAA", a, now=a + 15 * DAY)
+    sensors.seen(user_id, "0M00BBB", b, now=b + 6 * DAY)
+    readings.add(user_id, segment(a + 3600, a + 15 * DAY) + segment(b + 3600, b + 6 * DAY), "csv")
+    worn = sensors.history(user_id, now=now)
+    assert [(s["status"], s["ending"]) for s in worn] == [("ended", "full"), ("ended", None)]
+    sensors.seen(user_id, "0M00CCC", now - 600, now=now)     # the next one is paired
+    worn = sensors.history(user_id, now=now)
+    assert [(s["serial"], s["ending"]) for s in worn] == [
+        ("0M00AAA", "full"), ("0M00BBB", "early"), ("0M00CCC", None)]
+    assert worn[0]["days"] == 15.0 and worn[1]["days"] == 6.0
+
+
+def test_the_first_sensor_ends_early_only_when_its_start_is_known(user_id):
+    users.set_history_months(user_id, 0)
+    now = int(time.time())
+    readings.add(user_id, segment(now - 30 * DAY, now - 24 * DAY)              # 6 days: unknown
+                 + segment(now - 24 * DAY + 2 * 3600, now - 9 * DAY + 3600)    # 15 days: full
+                 + segment(now - 9 * DAY + 3 * 3600, now - 5 * DAY), "csv")    # 4 days: early
+    sensors.seen(user_id, "0M00NEU", now - 600, now=now)
+    sensors.rebuild(user_id)
+    assert [(s["source"], s["ending"]) for s in sensors.history(user_id, now=now)] == [
+        ("first", None), ("gap", "full"), ("gap", "early"), ("llu", None)]
+
+
+def test_the_reason_for_an_early_end_is_kept(user_id):
+    users.set_history_months(user_id, 0)
+    now = int(time.time())
+    readings.add(user_id, segment(now - 40 * DAY, now - 25 * DAY)
+                 + segment(now - 25 * DAY + 2 * 3600, now - 20 * DAY), "csv")
+    sensors.seen(user_id, "0M00EARLY", now - 19 * DAY, now=now - 15 * DAY)
+    readings.add(user_id, segment(now - 19 * DAY + 3600, now - 15 * DAY), "csv")
+    sensors.seen(user_id, "0M00NEU", now - 600, now=now)
+    sensors.rebuild(user_id)
+    first, gap, early, cur = sensors.history(user_id, now=now)
+    assert (gap["ending"], early["ending"]) == ("early", "early")
+    with pytest.raises(ValueError, match="offered reasons"):
+        sensors.set_ending(user_id, early["started_s"], "lost", "")
+    with pytest.raises(ValueError, match="longer than 500"):
+        sensors.set_ending(user_id, early["started_s"], "", "x" * 501)
+    with pytest.raises(ValueError, match="ended early"):
+        sensors.set_ending(user_id, cur["started_s"], "detached", "")
+    with pytest.raises(LookupError):
+        sensors.set_ending(user_id, 12345, "detached", "")
+    sensors.set_ending(user_id, early["started_s"], "detached", "  Came off   while\nswimming ")
+    sensors.set_ending(user_id, gap["started_s"], "", "Values far too low")
+    sensors.seen(user_id, "0M00EARLY", early["started_s"], now=now)           # a poll keeps it
+    sensors.rebuild(user_id)                                    # the inferred one keeps it too
+    worn = sensors.history(user_id, now=now)
+    assert [(s["end_reason"], s["end_note"]) for s in worn] == [
+        (None, None), (None, "Values far too low"), ("detached", "Came off while swimming"),
+        (None, None)]
+    sensors.set_ending(user_id, early["started_s"], "", "")                   # cleared
+    assert sensors.all_of(user_id)[2]["end_reason"] is None
+
+
+def test_an_older_database_gets_the_ending_columns(tmp_path, monkeypatch):
+    monkeypatch.setenv("MCP_DB", str(tmp_path / "old.db"))
+    with sqlite3.connect(tmp_path / "old.db") as c:
+        c.execute("CREATE TABLE sensors (user_id INTEGER NOT NULL, started_s INTEGER NOT NULL,"
+                  " serial TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, type_code INTEGER,"
+                  " warmup_min INTEGER, last_seen_s INTEGER, PRIMARY KEY (user_id, started_s))"
+                  " WITHOUT ROWID")
+        c.execute("INSERT INTO sensors (user_id, started_s, serial, source) VALUES (1, 5, 'X', 'llu')")
+    db.init()
+    assert sensors.all_of(1)[0]["end_reason"] is None

@@ -27,7 +27,7 @@ here. Examples use placeholders such as `https://mcp.example.com/libre`.
 | `local.py`, `cli.py` | Standalone mode: `libre-mcp login/status/logout/stdio/collect`, session in `~/.config/libre-mcp/session.json` (0600, no password), readings in `~/.local/share/libre-mcp/libre.db`; `LocalSource` replaces MyAuth via `libre.use_source` (docs/standalone.md) |
 | `libre.py` | Session from the source (`MyAuthSource` hosted, `local.LocalSource` standalone), `refresh`, whose readings, error handling, collector |
 | `readings.py` | Storing readings (dedupe ±120 s), reading them, retention (sensors included) |
-| `sensors.py` | Sensor history: reported (LibreLinkUp) or inferred from gaps; which sensor measured which reading (`of`, `spans`), figures per sensor (`history`) |
+| `sensors.py` | Sensor history: reported (LibreLinkUp) or inferred from gaps; which sensor measured which reading (`of`, `spans`), figures per sensor and how it ended (`history`), the reason for an early end (`set_ending`) |
 | `stats.py` | Metrics (consensus 2019), daily pattern, episodes, downsampling |
 | `csv_import.py` | LibreView export, columns by header, de/en, mg/dL + mmol/L |
 | `times.py` | Local time: the user's zone from MyAuth (`times.use`), else `TZ` |
@@ -107,6 +107,11 @@ here. Examples use placeholders such as `https://mcp.example.com/libre`.
   (`source='llu'`) are facts; `gap`/`first` are estimated and recomputed on
   CSV import, a new reported sensor and server start (`sensors.rebuild`),
   never maintained by hand.
+- **How a sensor ended** (`ending`: full/early, `sensors.WEAR_DAYS` = 15) is
+  computed from its days once the next one started, never stored. Only the
+  user's reason and note for an early end are stored (`end_reason`,
+  `end_note`, set on `/account/sensors/<start>`); `rebuild` carries them over
+  for inferred sensors whose start stays the same.
 - **Readings for other apps only through MyAuth** (`internal.py`): MyAuth
   decides which app gets whose glucose (`/api/internal/glucose`) and asks with
   our app key. No key per app, no public path.

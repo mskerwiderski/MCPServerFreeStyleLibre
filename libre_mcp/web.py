@@ -336,8 +336,7 @@ def _sensor_card(uid: int) -> str:
         rows.append(("Serial number", f'<code>{esc(cur["serial"])}</code>'))
     if cur:
         days = cur["days"]
-        state = {"running": f"day {int(days) + 1} ({days:.1f} days in use; a Libre 3 lasts "
-                            f"14 days, a Libre 3 Plus 15)",
+        state = {"running": f"day {int(days) + 1} of {sensors.WEAR_DAYS} ({days:.1f} days in use)",
                  "warming_up": "warming up",
                  "ended": f"ended after {days:.1f} days"}[cur["status"]]
         rows.append(("Activated", f'{"" if cur["source"] == "llu" else "≈ "}{_when(cur["started_s"])} '
@@ -358,6 +357,26 @@ def _sensor_card(uid: int) -> str:
         + _sensor_history(worn, unit))
 
 
+_ENDING_BADGE = {"full": '<span class="badge ok">Full wear period</span>',
+                 "early": '<span class="badge warn">Ended early</span>'}
+
+
+def _ending(s: dict) -> str:
+    """How a sensor ended (sensors.ENDINGS) and, for an early end, the reason
+    recorded for it with a link to record or change it."""
+    if s.get("ending") is None:
+        return '<span class="muted">-</span>' if s["until_s"] is not None else ""
+    out = _ENDING_BADGE[s["ending"]]
+    if s["ending"] == "early":
+        if s.get("end_reason"):
+            out += f' {esc(sensors.END_REASONS[s["end_reason"]].split(" - ")[0])}'
+        if s.get("end_note"):
+            out += f'<div class="muted small">{esc(s["end_note"])}</div>'
+        link = "Edit" if s.get("end_reason") or s.get("end_note") else "Add reason"
+        out += f' <a class="small" href="/account/sensors/{s["started_s"]}">{link}</a>'
+    return out
+
+
 def _sensor_history(worn: list[dict], unit: str) -> str:
     """Every stored sensor, newest first: when it ran and what it measured."""
     if not worn:
@@ -374,10 +393,13 @@ def _sensor_history(worn: list[dict], unit: str) -> str:
         body.append(
             f'<tr><td class="num">{s["number"]}</td><td>{estimated}{_when(s["started_s"])}</td>'
             f'<td>{badge.get(s["status"]) or _when(s["last_s"]) or "-"}</td>'
-            f'<td class="num">{s["days"]:.1f}</td>{figures}<td>{serial}</td></tr>')
+            f'<td class="num">{s["days"]:.1f}</td><td class="end">{_ending(s)}</td>'
+            f'{figures}<td>{serial}</td></tr>')
     u = UNIT_LABEL[unit]
-    notes = [f"Mean in {u}; in range = {_g(70, unit)}-{_g(180, unit)} {u}. A Libre 3 lasts 14 days, "
-             "a Libre 3 Plus 15 - one that ended clearly earlier failed or came off."]
+    notes = [f"Mean in {u}; in range = {_g(70, unit)}-{_g(180, unit)} {u}. Wear period: "
+             f"{sensors.WEAR_DAYS} days. Once the next sensor is activated, the previous one is "
+             f"marked as having completed the full wear period or as having ended early; for an "
+             f"early end you can record the reason."]
     if any(s["source"] != "llu" for s in worn):
         notes.append("≈ estimated: worn before this server knew the sensor (LibreView import or "
                      "older history). A new sensor leaves a gap of at least an hour, so its start "
@@ -388,7 +410,7 @@ def _sensor_history(worn: list[dict], unit: str) -> str:
                      "may have started earlier.")
     return (f'<h3>All sensors ({len(worn)})</h3><div class="tablewrap"><table class="sensors">'
             '<thead><tr><th class="num">#</th><th>Started</th><th>Last reading</th>'
-            '<th class="num">Days</th><th class="num">Mean</th><th class="num">In range</th>'
+            '<th class="num">Days</th><th>End of wear</th><th class="num">Mean</th><th class="num">In range</th>'
             '<th>Serial number</th></tr></thead><tbody>' + "".join(body) + '</tbody></table></div>'
             + "".join(f'<p class="muted small">{n}</p>' for n in notes))
 
@@ -603,6 +625,68 @@ CSV here. Readings that are already stored are skipped.</p>
 <button class="btn-ghost">Import</button></form>"""
 
 
+def _sensor_form(s: dict, error: str = "") -> str:
+    """The form for why a sensor ended early (a page of its own: the live
+    refresh of the account page would replace a form typed into there)."""
+    serial = f' · serial number <code>{esc(s["serial"])}</code>' if s["serial"] else ""
+    estimated = "" if s["source"] == "llu" else "≈ "
+    current = s.get("end_reason") or ""
+    choices = [("", "Not specified")] + list(sensors.END_REASONS.items())
+    radios = "".join(
+        f'<label class="radio"><input type="radio" name="reason" value="{esc(k)}"'
+        f'{" checked" if k == current else ""}><span>{esc(v)}</span></label>'
+        for k, v in choices)
+    err = f'<p class="error">{esc(error)}</p>' if error else ""
+    return f"""<h1>Sensor {s["number"]}: ended early</h1>
+<div class="card"><p>Activated {estimated}{_when(s["started_s"])}{serial}. Last reading
+{_when(s["last_s"]) or "-"}, after <b>{s["days"]:.1f}</b> of {sensors.WEAR_DAYS} days.</p>
+<p class="muted">The sensor stopped before the end of its wear period. Record the reason
+and add a note if helpful - for example for a replacement claim with the manufacturer.</p>
+{err}<form method="post" action="/account/sensors/{s["started_s"]}" class="stack">
+<fieldset><legend>Reason</legend>{radios}</fieldset>
+<label>Note <span class="muted">(optional, up to {sensors.NOTE_MAX} characters)</span>
+<textarea name="note" rows="3" maxlength="{sensors.NOTE_MAX}">{esc(s.get("end_note") or "")}</textarea></label>
+<div class="actions"><button>Save</button><a class="btn btn-ghost" href="/account">Cancel</a></div>
+</form></div>"""
+
+
+def _early_sensor(uid: int, started: int) -> dict | None:
+    s = next((s for s in sensors.history(uid) if s["started_s"] == started), None)
+    return s if s and s.get("ending") == "early" else None
+
+
+async def get_sensor_ending(request: Request) -> Response:
+    user, err = await signed_in(request)
+    if err is not None:
+        return err
+    s = _early_sensor(int(user["uid"]), request.path_params["started"])
+    if s is None:
+        return page(request, "Sensor", '<h1>Sensor</h1><p class="error">This sensor did not end '
+                    'early, or it is not stored.</p><a class="btn" href="/account">Back to the '
+                    'account</a>', 404, user=user)
+    return page(request, f"Sensor {s['number']}", _sensor_form(s), user=user)
+
+
+async def post_sensor_ending(request: Request) -> Response:
+    user, err = await signed_in(request)
+    if err is not None:
+        return err
+    uid = int(user["uid"])
+    s = _early_sensor(uid, request.path_params["started"])
+    if s is None:
+        return page(request, "Sensor", '<h1>Sensor</h1><p class="error">This sensor did not end '
+                    'early, or it is not stored.</p><a class="btn" href="/account">Back to the '
+                    'account</a>', 404, user=user)
+    form = await request.form()
+    reason, note = str(form.get("reason") or ""), str(form.get("note") or "")
+    try:
+        sensors.set_ending(uid, s["started_s"], reason, note)
+    except ValueError as exc:
+        s.update(end_reason=reason if reason in sensors.END_REASONS else None, end_note=note)
+        return page(request, f"Sensor {s['number']}", _sensor_form(s, str(exc)), 400, user=user)
+    return RedirectResponse("/account#sensor", status_code=303)
+
+
 async def get_account(request: Request) -> Response:
     user, err = await signed_in(request)
     if err is not None:
@@ -614,7 +698,7 @@ async def get_account(request: Request) -> Response:
 · refreshes every minute</p>
 <div class="card"><h2 class="first">LibreLinkUp</h2><div id="libre-body">{await _libre_card(request, uid)}</div></div>
 <div class="card" id="stats"><h2 class="first">Statistics</h2><div id="stats-body">{_stats_card(uid, request.query_params.get("period"))}</div></div>
-<div class="card"><h2 class="first">Sensor</h2><div id="sensor-body">{_sensor_card(uid)}</div></div>
+<div class="card" id="sensor"><h2 class="first">Sensor</h2><div id="sensor-body">{_sensor_card(uid)}</div></div>
 <div class="card"><h2 class="first">History</h2>{_history_card(uid)}</div>
 <div class="card"><h2 class="first">Use it in Claude, ChatGPT or Mistral</h2>
 <p>Add a custom connector with this address - the same one for every client,

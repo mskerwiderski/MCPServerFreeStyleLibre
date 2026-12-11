@@ -213,3 +213,21 @@ def test_times_follow_the_users_zone_from_myauth(client, connected, fake_myauth)
     ny_zone, berlin_zone = ZoneInfo("America/New_York"), ZoneInfo("Europe/Berlin")
     assert b != n
     assert b == n.replace(tzinfo=ny_zone).astimezone(berlin_zone).replace(tzinfo=None)
+
+
+def test_list_sensors_tells_how_each_sensor_ended(client, connected, fake_llu):
+    from libre_mcp import sensors
+    users.set_history_months(connected, 0)
+    now = fake_llu.now
+    readings.add(connected, [(t, 100) for t in range(now - 25 * 86400, now - 10 * 86400, 300)]
+                 + [(t, 100) for t in range(now - 10 * 86400 + 7200, now - 6 * 86400, 300)],
+                 "csv")
+    sensors.rebuild(connected)
+    early = sensors.all_of(connected)[1]
+    sensors.set_ending(connected, early["started_s"], "implausible", "Readings far too low")
+    _, worn = call(client, connected, "list_sensors")
+    first, second, cur = worn["sensors"]
+    assert first["ending"] == "full_wear_period" and "end_reason" not in first
+    assert (second["ending"], second["end_reason"], second["end_note"]) == (
+        "ended_early", "implausible", "Readings far too low")
+    assert "ending" not in cur

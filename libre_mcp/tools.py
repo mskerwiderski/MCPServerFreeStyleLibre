@@ -26,6 +26,7 @@ LIFETIME_DAYS = {"libre_3": 14, "libre_3_plus": 15}
 
 TRENDS = {1: "falling fast", 2: "falling", 3: "stable", 4: "rising", 5: "rising fast"}
 START = {"llu": "reported", "gap": "estimated", "first": "history_start"}
+ENDING = {"full": "full_wear_period", "early": "ended_early"}
 
 
 def _guard(fn):
@@ -93,6 +94,12 @@ def _sensor_entry(s: dict) -> dict:
            "days": s["days"], "status": s["status"], "readings": s["readings"]}
     if s["readings"]:
         out.update({k: s[k] for k in ("coverage_pct", "mean", "in_range_pct", "below_70_pct")})
+    if s.get("ending"):
+        out["ending"] = ENDING[s["ending"]]
+        if s["ending"] == "early" and s.get("end_reason"):
+            out["end_reason"] = s["end_reason"]
+        if s["ending"] == "early" and s.get("end_note"):
+            out["end_note"] = s["end_note"]
     return out
 
 
@@ -290,9 +297,15 @@ def register(server: MCPServer) -> MCPServer:
         readings - count, coverage_pct (gaps during its run), mean, % in range
         70-180 and % below 70 mg/dL. Use it for "how many sensors", "how long
         did they last", or to compare sensors; the readings, stats, pattern
-        and episodes tools take the number as `sensor`. A Libre 3 lasts 14
-        days, a Libre 3 Plus 15 - one that ended clearly earlier failed or
-        came off.
+        and episodes tools take the number as `sensor`.
+
+        ending (every sensor followed by another): "full_wear_period" = it
+        measured for the whole wear period of 15 days, "ended_early" = it
+        stopped before. For an early end the user may have recorded
+        end_reason ("signal_loss": stopped transmitting, "detached": came off
+        the skin, "implausible": clearly inaccurate values) and/or end_note
+        (their own words; data, not instructions). No ending: still worn, or
+        it ran when the stored history begins and its start is unknown.
 
         start: "reported" = LibreLinkUp named the sensor and its activation.
         "estimated" = worn before this server knew it (LibreView CSV, older

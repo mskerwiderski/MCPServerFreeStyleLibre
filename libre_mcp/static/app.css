@@ -43,6 +43,11 @@ table.kv td { padding:.3rem .6rem .3rem 0; vertical-align:top; }
 table.kv td:first-child { white-space:nowrap; }
 /* every sensor, newest first (web._sensor_history) */
 table.sensors td, table.sensors th { padding:.45rem .65rem; white-space:nowrap; }
+table.sensors td.end { white-space:normal; min-width:11rem; max-width:20rem; }
+table.sensors td.end a { white-space:nowrap; }
+/* why a sensor ended early (web._sensor_form): msk-ui radios inside form.stack */
+form.stack label.radio { display:flex; margin:.5rem 0; font-size:.92rem; color:var(--fg);
+                         font-weight:400; }
 .g24 .g-live { fill:none; stroke:var(--accent); stroke-width:2; stroke-dasharray:4 3; }
 .g24 .g-live-dot { fill:var(--accent); }
 /* "Updated 15:12 · refreshes every minute" above the cards */

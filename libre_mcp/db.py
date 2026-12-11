@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS readings (
 -- source: llu = reported by LibreLinkUp (serial, exact activation); gap and
 -- first = inferred from the stored history (no serial, start estimated).
 -- last_seen_s: the last poll that reported the sensor.
+-- end_reason, end_note: why it ended early, as the user recorded it
+-- (sensors.END_REASONS, free text); the ending itself follows from its days.
 CREATE TABLE IF NOT EXISTS sensors (
     user_id     INTEGER NOT NULL,
     started_s   INTEGER NOT NULL,
@@ -71,6 +73,8 @@ CREATE TABLE IF NOT EXISTS sensors (
     type_code   INTEGER,
     warmup_min  INTEGER,
     last_seen_s INTEGER,
+    end_reason  TEXT,
+    end_note    TEXT,
     PRIMARY KEY (user_id, started_s)
 ) WITHOUT ROWID;
 
@@ -153,6 +157,10 @@ def init() -> None:
             c.execute("ALTER TABLE users ADD COLUMN unit TEXT NOT NULL DEFAULT 'auto'")
         if "gmi_days" not in ucols:
             c.execute("ALTER TABLE users ADD COLUMN gmi_days INTEGER NOT NULL DEFAULT 14")
+        scols = {r["name"] for r in c.execute("PRAGMA table_info(sensors)")}
+        for col in ("end_reason", "end_note"):
+            if col not in scols:
+                c.execute(f"ALTER TABLE sensors ADD COLUMN {col} TEXT")
         if "sensor_started_s" in have:          # only the current sensor, before `sensors`
             _move_sensor(c)
             for col in ("sensor_serial", "sensor_started_s"):

@@ -261,3 +261,34 @@ def test_an_unexpected_myauth_answer_fails_closed(client, user_id, monkeypatch):
     client.cookies.set("sso_session", "anja-cookie")
     r = client.get("/account", follow_redirects=False)
     assert r.status_code == 503 and "Sign-in unavailable" in r.text
+
+
+def test_the_reason_for_an_early_end_is_recorded_on_its_own_page(anja, connected, fake_llu):
+    from libre_mcp import sensors
+    users.set_history_months(connected, 0)
+    now = fake_llu.now
+    readings.add(connected, [(t, 100) for t in range(now - 25 * 86400, now - 10 * 86400, 300)]
+                 + [(t, 100) for t in range(now - 10 * 86400 + 7200, now - 6 * 86400, 300)],
+                 "csv")
+    sensors.rebuild(connected)
+    full, early, cur = sensors.history(connected)
+    page = anja.get("/account").text
+    assert '<span class="badge ok">Full wear period</span>' in page
+    assert '<span class="badge warn">Ended early</span>' in page
+    assert f'href="/account/sensors/{early["started_s"]}">Add reason</a>' in page
+    form = anja.get(f"/account/sensors/{early['started_s']}").text
+    assert "Sensor 2: ended early" in form and 'value="signal_loss"' in form
+    for started in (full["started_s"], cur["started_s"], 1):
+        assert anja.get(f"/account/sensors/{started}").status_code == 404
+    url = f"/account/sensors/{early['started_s']}"
+    r = anja.post(url, data={"reason": "detached"}, headers={"Origin": "https://libre.example:1010"})
+    assert r.status_code == 403 and sensors.all_of(connected)[1]["end_reason"] is None
+    r = anja.post(url, data={"reason": "bogus", "note": "kept <here>"}, headers=SAME_ORIGIN)
+    assert r.status_code == 400 and "kept &lt;here&gt;</textarea>" in r.text
+    r = anja.post(url, data={"reason": "signal_loss", "note": "No readings after day 4 <sic>"},
+                  headers=SAME_ORIGIN, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/account#sensor"
+    page = anja.get("/account").text
+    assert "Signal loss" in page and "No readings after day 4 &lt;sic&gt;" in page
+    assert f'href="{url}">Edit</a>' in page
+    assert 'value="signal_loss" checked' in anja.get(url).text

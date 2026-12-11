@@ -98,6 +98,11 @@ the other: a reading belongs to the sensor that started last before it.
   Start = first reading after the gap minus an hour, no serial number. A gap
   while a reported sensor was running counts as lost data, not as a change.
 
+Once the next sensor is activated, the previous one is marked **full wear
+period** (it measured for its 15 days) or **ended early**. For an early end the
+account page lets you record the reason - signal loss, detached, implausible
+readings - and/or a note of your own; `list_sensors` reports both.
+
 Every answer with readings names the sensors behind them, and the period tools
 take `sensor` to stay with one.
 
