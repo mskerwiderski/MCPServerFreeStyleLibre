@@ -265,7 +265,8 @@ def history(uid: int, now: int | None = None) -> list[dict]:
     days worn and status (warming_up, running, ended). A sensor followed by
     another or ended by hand (`ended_s`) has an `ending` (full, early; None
     for a `first` sensor whose start is unknown and that measured less than
-    the wear period). A manual end counts as its end."""
+    the wear period). A manual end counts as its end. `last_data_s`: the
+    last value it sent (for the newest also minute values)."""
     now = int(now or time.time())
     sensors = all_of(uid)
     with conn() as c:
@@ -290,13 +291,15 @@ def history(uid: int, now: int | None = None) -> list[dict]:
                          in_range_pct=round(100 * row["in_range"] / n, 1),
                          below_70_pct=round(100 * row["below"] / n, 1))
             last = row["last"]
-            manual = s["ended_s"]
-            if manual is not None:
-                s["status"] = "ended"
-            elif s["until_s"] is None:              # the newest: minute values count as a sign of life
+            if s["until_s"] is None:                # the newest: minute values count as a sign of life
                 live = c.execute("SELECT MAX(ts) AS t FROM realtime WHERE user_id=? AND ts>=?",
                                  (uid, s["started_s"])).fetchone()["t"]
                 last = max(last or 0, live or 0) or None
+            s["last_data_s"] = last
+            manual = s["ended_s"]
+            if manual is not None:
+                s["status"] = "ended"
+            elif s["until_s"] is None:
                 if last is not None and now - last < RUNNING_S:
                     s["status"] = "running"
                 elif last is None and now - s["started_s"] < WARMUP_S + RUNNING_S:

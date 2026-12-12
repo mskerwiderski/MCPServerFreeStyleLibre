@@ -660,6 +660,9 @@ def _sensor_form(s: dict, error: str = "", ended_at: str | None = None) -> str:
     err = f'<p class="error">{esc(error)}</p>' if error else ""
     if sensors.can_end(s):
         now = times.fmt(int(libre.now_ms() / 1000))
+        # the sensor's last value (history or minute value); none yet: now
+        default = times.fmt(max(s["last_data_s"], s["started_s"] + 60)) if s.get(
+            "last_data_s") else now
         return f"""<h1>End sensor {s["number"]}</h1>
 <div class="card"><p>Activated {estimated}{_when(s["started_s"])}{serial}. Last reading
 {_when(s["last_s"]) or "-"}; in use for <b>{s["days"]:.1f}</b> of {sensors.WEAR_DAYS} days.</p>
@@ -668,7 +671,8 @@ waiting for the next one. Ended before {sensors.WEAR_DAYS} days, it is marked as
 record the reason and add a note if helpful, for example for a replacement claim with the
 manufacturer. A manual end can be undone.</p>
 {err}<form method="post" action="{link}/end" class="stack">
-<label>Ended at <input type="datetime-local" name="ended_at" value="{esc(ended_at or now)}"
+<label>Ended at <span class="muted">(pre-filled with the time of the last data received)</span>
+<input type="datetime-local" name="ended_at" value="{esc(ended_at or default)}"
 min="{esc(times.fmt(s["started_s"] + 60))}" max="{esc(now)}" required></label>
 {_reason_fields(s)}
 <div class="actions"><button class="btn-danger">End sensor</button><a class="btn btn-ghost" href="/account">Cancel</a></div>

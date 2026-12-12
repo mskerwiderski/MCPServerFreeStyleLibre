@@ -303,6 +303,8 @@ def test_the_sensor_worn_now_is_ended_and_reopened_on_its_page(anja, connected, 
     assert f'href="{url}">End sensor</a>' in page
     form = anja.get(url).text
     assert "End sensor 1" in form and 'type="datetime-local" name="ended_at"' in form
+    last = times.fmt(fake_llu.current[0])                   # the minute value is the newest
+    assert f'name="ended_at" value="{last}"' in form
     assert 'value="failed"' in form and "Sensor failure" in form
     r = anja.post(url + "/end", data={"ended_at": "yesterday"}, headers=SAME_ORIGIN)
     assert r.status_code == 400 and "Please enter when the sensor ended" in r.text

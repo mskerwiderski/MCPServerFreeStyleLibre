@@ -115,7 +115,7 @@ values count as a sign of life), `ended`.
 
 **How a sensor ended** is computed, not stored: once the next sensor has
 started or the user ended the newest one by hand (`sensors.end`, at a time
-they give, undone by `sensors.reopen`; the manual end then counts as its end),
+they give - pre-filled with the sensor's last value, minute values included - undone by `sensors.reopen`; the manual end then counts as its end),
 a sensor that measured for the wear period (`sensors.WEAR_DAYS`, 15
 days, Libre 3 Plus; up to its last stored reading, two hours of tolerance) is
 `full`, any other `early`. A `first` sensor shorter than that gets none - its

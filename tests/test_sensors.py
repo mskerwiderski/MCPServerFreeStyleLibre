@@ -235,6 +235,7 @@ def test_the_sensor_worn_now_can_be_ended_by_hand_and_reopened(connected, fake_l
     now = fake_llu.now
     (cur,) = sensors.history(connected, now=now)
     assert sensors.can_end(cur) and cur["status"] == "running" and cur["ending"] is None
+    assert cur["last_data_s"] == fake_llu.current[0] > cur["last_s"]
     for when, message in ((cur["started_s"], "between"), (now + 3600, "between")):
         with pytest.raises(ValueError, match=message):
             sensors.end(connected, cur["started_s"], when, now=now)
