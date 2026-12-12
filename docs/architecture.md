@@ -114,14 +114,17 @@ Status: `warming_up`, `running` (a reading within the last three hours; minute
 values count as a sign of life), `ended`.
 
 **How a sensor ended** is computed, not stored: once the next sensor has
-started, a sensor that measured for the wear period (`sensors.WEAR_DAYS`, 15
+started or the user ended the newest one by hand (`sensors.end`, at a time
+they give, undone by `sensors.reopen`; the manual end then counts as its end),
+a sensor that measured for the wear period (`sensors.WEAR_DAYS`, 15
 days, Libre 3 Plus; up to its last stored reading, two hours of tolerance) is
 `full`, any other `early`. A `first` sensor shorter than that gets none - its
 start is unknown. For an early end the user may record a reason
-(`sensors.END_REASONS`: signal loss, detached, implausible readings) and a
-note on a page of its own (`/account/sensors/<start>`; a form inside the
-account page would be replaced by the live refresh). These two columns
-(`end_reason`, `end_note`) are the only thing kept about a sensor by hand;
+(`sensors.END_REASONS`: signal loss, sensor failure, detached, implausible
+readings) and a note on a page of its own (`/account/sensors/<start>`, also
+where the sensor worn now is ended; a form inside the account page would be
+replaced by the live refresh). These three columns (`ended_s`, `end_reason`,
+`end_note`) are the only things kept about a sensor by hand;
 they belong to the sensor's start, so a rebuild keeps them for an inferred
 sensor only while its estimated start stays the same.
 
@@ -230,7 +233,7 @@ author's web apps; app styles go into `static/app.css`, never into the copy.
 
 ## Tests
 
-129 tests, no network: LibreLinkUp is faked at the HTTP transport (`FakeLLU`,
+132 tests, no network: LibreLinkUp is faked at the HTTP transport (`FakeLLU`,
 `llu._client`) and MyAuth at its fetch functions (`FakeMyAuth`:
 `access.myauth._fetch_session`, `_fetch_access`, `_fetch_libre`,
 `_fetch_connections`). All glucose values are made up - no real exports ever

@@ -21,12 +21,14 @@ sensor is reported and at every start of the server; they never override a
 reported one. A gap within a reported sensor's time - between its start and
 the last poll that saw it - is data lost, not a change.
 
-How a sensor ended (`ending`) follows from its days once the next sensor has
-started: `full` when it measured for the whole wear period (WEAR_DAYS), else
-`early`. For an early end the user may record a reason (END_REASONS) and a
-note (`set_ending`); that is the only thing kept about a sensor by hand. It
-sticks to the sensor's start, so an inferred sensor whose start a rebuild
-moves loses it.
+How a sensor ended (`ending`) follows from its days once it has ended - when
+the next sensor has started, or when the user ended the newest one by hand
+(`end`, at a time they give; `reopen` undoes it): `full` when it ran for the
+whole wear period (WEAR_DAYS), else `early`. For an early end the user may
+record a reason (END_REASONS) and a note (`set_ending`). The manual end, the
+reason and the note are the only things kept about a sensor by hand. They
+stick to the sensor's start, so an inferred sensor whose start a rebuild moves
+loses them.
 
 Numbers count the stored sensors, oldest first. A CSV import can add earlier
 sensors and the history limit drops old ones, so a number may shift; the start
@@ -55,6 +57,7 @@ FULL_WEAR_S = WEAR_DAYS * 86400 - 2 * 3600
 ENDINGS = {"full": f"Full wear period ({WEAR_DAYS} days)",
            "early": f"Ended early (before {WEAR_DAYS} days)"}
 END_REASONS = {"signal_loss": "Signal loss - the sensor stopped transmitting",
+               "failed": "Sensor failure - the sensor stopped working prematurely",
                "detached": "Detached - the sensor came off the skin",
                "implausible": "Implausible readings - the values were clearly inaccurate"}
 NOTE_MAX = 500
@@ -94,9 +97,10 @@ def rebuild(uid: int) -> None:
             "SELECT prev, ts FROM (SELECT ts, LAG(ts) OVER (ORDER BY ts) AS prev"
             " FROM readings WHERE user_id=?) WHERE ts - prev >= ?",
             (uid, CHANGE_GAP_S)).fetchall()
-        kept = {r["started_s"]: (r["end_reason"], r["end_note"]) for r in c.execute(
-            "SELECT started_s, end_reason, end_note FROM sensors WHERE user_id=? AND source<>'llu'"
-            " AND (end_reason IS NOT NULL OR end_note IS NOT NULL)", (uid,))}
+        kept = {r["started_s"]: (r["end_reason"], r["end_note"], r["ended_s"]) for r in c.execute(
+            "SELECT started_s, end_reason, end_note, ended_s FROM sensors WHERE user_id=?"
+            " AND source<>'llu' AND (end_reason IS NOT NULL OR end_note IS NOT NULL"
+            " OR ended_s IS NOT NULL)", (uid,))}
         inferred = []
         if first is not None and not any(s <= first for s, _ in known):
             inferred.append((first - WARMUP_S, "first"))
@@ -107,24 +111,68 @@ def rebuild(uid: int) -> None:
         c.execute("DELETE FROM sensors WHERE user_id=? AND source<>'llu'", (uid,))
         c.executemany("INSERT OR IGNORE INTO sensors (user_id, started_s, source)"
                       " VALUES (?,?,?)", [(uid, s, src) for s, src in inferred])
-        c.executemany("UPDATE sensors SET end_reason=?, end_note=? WHERE user_id=? AND started_s=?"
-                      " AND source<>'llu'",
-                      [(r, n, uid, s) for s, (r, n) in kept.items()])
+        c.executemany("UPDATE sensors SET end_reason=?, end_note=?, ended_s=? WHERE user_id=?"
+                      " AND started_s=? AND source<>'llu'",
+                      [(r, n, e, uid, s) for s, (r, n, e) in kept.items()])
 
 
-def set_ending(uid: int, started_s: int, reason: str | None, note: str | None,
-               now: int | None = None) -> dict:
-    """Record why a sensor ended early: one of END_REASONS and/or a note
-    (both empty clears it). Only for a sensor whose `ending` is early."""
+def _clean(reason: str | None, note: str | None) -> tuple[str | None, str | None]:
     reason = (reason or "").strip() or None
     note = " ".join((note or "").split()) or None
     if reason is not None and reason not in END_REASONS:
         raise ValueError("Please choose one of the offered reasons.")
     if note is not None and len(note) > NOTE_MAX:
         raise ValueError(f"The note is longer than {NOTE_MAX} characters.")
+    return reason, note
+
+
+def _one(uid: int, started_s: int, now: int | None) -> dict:
     found = next((s for s in history(uid, now=now) if s["started_s"] == int(started_s)), None)
     if found is None:
         raise LookupError("There is no such sensor.")
+    return found
+
+
+def can_end(s: dict) -> bool:
+    """Only the newest sensor can be ended by hand, once."""
+    return s["until_s"] is None and s.get("ended_s") is None
+
+
+def end(uid: int, started_s: int, ended_s: int, reason: str | None = None,
+        note: str | None = None, now: int | None = None) -> dict:
+    """End the newest sensor by hand at ended_s (after its start, not in the
+    future), with an optional reason and note for an early end."""
+    now = int(now or time.time())
+    reason, note = _clean(reason, note)
+    found = _one(uid, started_s, now)
+    if not can_end(found):
+        raise ValueError("Only the sensor worn now can be ended, and only once.")
+    if not found["started_s"] < int(ended_s) <= now + 60:
+        raise ValueError("The end must lie between the sensor's activation and now.")
+    with conn() as c:
+        c.execute("UPDATE sensors SET ended_s=?, end_reason=?, end_note=? WHERE user_id=?"
+                  " AND started_s=?", (min(int(ended_s), now), reason, note, uid, int(started_s)))
+    return _one(uid, started_s, now)
+
+
+def reopen(uid: int, started_s: int, now: int | None = None) -> dict:
+    """Undo a manual end: the sensor counts as worn again, or as ended when
+    the next one started."""
+    found = _one(uid, started_s, now)
+    if found.get("ended_s") is None:
+        raise ValueError("This sensor was not ended by hand.")
+    with conn() as c:
+        c.execute("UPDATE sensors SET ended_s=NULL WHERE user_id=? AND started_s=?",
+                  (uid, int(started_s)))
+    return _one(uid, started_s, now)
+
+
+def set_ending(uid: int, started_s: int, reason: str | None, note: str | None,
+               now: int | None = None) -> dict:
+    """Record why a sensor ended early: one of END_REASONS and/or a note
+    (both empty clears it). Only for a sensor whose `ending` is early."""
+    reason, note = _clean(reason, note)
+    found = _one(uid, started_s, now)
     if found.get("ending") != "early":
         raise ValueError("A reason can only be recorded for a sensor that ended early.")
     with conn() as c:
@@ -150,7 +198,7 @@ def all_of(uid: int) -> list[dict]:
     with conn() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT started_s, serial, source, type_code, warmup_min, last_seen_s,"
-            " end_reason, end_note FROM sensors WHERE user_id=? ORDER BY started_s", (uid,))]
+            " end_reason, end_note, ended_s FROM sensors WHERE user_id=? ORDER BY started_s", (uid,))]
     for i, row in enumerate(rows):
         row["number"] = i + 1
         row["until_s"] = rows[i + 1]["started_s"] if i + 1 < len(rows) else None
@@ -215,8 +263,9 @@ def history(uid: int, now: int | None = None) -> list[dict]:
     """Every sensor, oldest first, with what its readings say: first and last
     reading, count, coverage, mean and the shares in range and below 70 mg/dL,
     days worn and status (warming_up, running, ended). A sensor followed by
-    another has an `ending` (full, early; None for a `first` sensor whose
-    start is unknown and that measured less than the wear period)."""
+    another or ended by hand (`ended_s`) has an `ending` (full, early; None
+    for a `first` sensor whose start is unknown and that measured less than
+    the wear period). A manual end counts as its end."""
     now = int(now or time.time())
     sensors = all_of(uid)
     with conn() as c:
@@ -241,7 +290,10 @@ def history(uid: int, now: int | None = None) -> list[dict]:
                          in_range_pct=round(100 * row["in_range"] / n, 1),
                          below_70_pct=round(100 * row["below"] / n, 1))
             last = row["last"]
-            if s["until_s"] is None:              # the newest: minute values count as a sign of life
+            manual = s["ended_s"]
+            if manual is not None:
+                s["status"] = "ended"
+            elif s["until_s"] is None:              # the newest: minute values count as a sign of life
                 live = c.execute("SELECT MAX(ts) AS t FROM realtime WHERE user_id=? AND ts>=?",
                                  (uid, s["started_s"])).fetchone()["t"]
                 last = max(last or 0, live or 0) or None
@@ -254,9 +306,11 @@ def history(uid: int, now: int | None = None) -> list[dict]:
             else:
                 s["status"] = "ended"
             end = now if s["status"] != "ended" else (last or s["started_s"])
+            if manual is not None:
+                end = min(manual, s["until_s"] or manual)
             s["days"] = round((end - s["started_s"]) / 86400, 1)
             s["ending"] = None
-            if s["until_s"] is not None:
+            if s["until_s"] is not None or manual is not None:
                 if end - s["started_s"] >= FULL_WEAR_S:
                     s["ending"] = "full"
                 elif s["source"] != "first":

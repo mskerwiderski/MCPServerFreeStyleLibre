@@ -4,7 +4,7 @@ from datetime import datetime
 import time
 from zoneinfo import ZoneInfo
 
-from libre_mcp import oauth, readings, users
+from libre_mcp import oauth, readings, times, users
 from libre_mcp.access import myauth
 
 HEADERS = {"Accept": "application/json, text/event-stream",
@@ -231,3 +231,8 @@ def test_list_sensors_tells_how_each_sensor_ended(client, connected, fake_llu):
     assert (second["ending"], second["end_reason"], second["end_note"]) == (
         "ended_early", "implausible", "Readings far too low")
     assert "ending" not in cur
+    sensors.end(connected, sensors.all_of(connected)[2]["started_s"], now - 3600, "failed")
+    _, worn = call(client, connected, "list_sensors")
+    cur = worn["sensors"][2]
+    assert (cur["ending"], cur["end_reason"], cur["status"]) == ("ended_early", "failed", "ended")
+    assert cur["ended_manually"] == times.fmt(now - 3600)

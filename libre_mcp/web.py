@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import html as html_lib
 import os
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -339,8 +340,12 @@ def _sensor_card(uid: int) -> str:
         state = {"running": f"day {int(days) + 1} of {sensors.WEAR_DAYS} ({days:.1f} days in use)",
                  "warming_up": "warming up",
                  "ended": f"ended after {days:.1f} days"}[cur["status"]]
+        if cur.get("ended_s"):
+            state += f' (ended manually {_when(cur["ended_s"])})'
+        action = (f' <a class="btn btn-sm btn-ghost" href="/account/sensors/{cur["started_s"]}">'
+                  'End sensor</a>' if sensors.can_end(cur) else "")
         rows.append(("Activated", f'{"" if cur["source"] == "llu" else "≈ "}{_when(cur["started_s"])} '
-                     f'<span class="muted">· sensor {cur["number"]} · {state}</span>'))
+                     f'<span class="muted">· sensor {cur["number"]} · {state}</span>{action}'))
     if info.get("warmup_min"):
         rows.append(("Warm-up", f'{info["warmup_min"]} minutes'))
     if info.get("type_code") is not None:
@@ -363,8 +368,12 @@ _ENDING_BADGE = {"full": '<span class="badge ok">Full wear period</span>',
 
 def _ending(s: dict) -> str:
     """How a sensor ended (sensors.ENDINGS) and, for an early end, the reason
-    recorded for it with a link to record or change it."""
+    recorded for it - with a link to end the sensor worn now, or to record or
+    change the reason."""
+    link = f'/account/sensors/{s["started_s"]}'
     if s.get("ending") is None:
+        if sensors.can_end(s):
+            return f'<a class="small" href="{link}">End sensor</a>'
         return '<span class="muted">-</span>' if s["until_s"] is not None else ""
     out = _ENDING_BADGE[s["ending"]]
     if s["ending"] == "early":
@@ -372,8 +381,12 @@ def _ending(s: dict) -> str:
             out += f' {esc(sensors.END_REASONS[s["end_reason"]].split(" - ")[0])}'
         if s.get("end_note"):
             out += f'<div class="muted small">{esc(s["end_note"])}</div>'
-        link = "Edit" if s.get("end_reason") or s.get("end_note") else "Add reason"
-        out += f' <a class="small" href="/account/sensors/{s["started_s"]}">{link}</a>'
+    if s.get("ended_s"):
+        out += f'<div class="muted small">Ended manually {_when(s["ended_s"])}</div>'
+    if s["ending"] == "early" or s.get("ended_s"):
+        text = ("Add reason" if s["ending"] == "early" and not (s.get("end_reason")
+                                                                or s.get("end_note")) else "Edit")
+        out += f' <a class="small" href="{link}">{text}</a>'
     return out
 
 
@@ -397,9 +410,9 @@ def _sensor_history(worn: list[dict], unit: str) -> str:
             f'{figures}<td>{serial}</td></tr>')
     u = UNIT_LABEL[unit]
     notes = [f"Mean in {u}; in range = {_g(70, unit)}-{_g(180, unit)} {u}. Wear period: "
-             f"{sensors.WEAR_DAYS} days. Once the next sensor is activated, the previous one is "
-             f"marked as having completed the full wear period or as having ended early; for an "
-             f"early end you can record the reason."]
+             f"{sensors.WEAR_DAYS} days. Once the next sensor is activated - or once you end the "
+             f"sensor worn now by hand - the sensor is marked as having completed the full wear "
+             f"period or as having ended early; for an early end you can record the reason."]
     if any(s["source"] != "llu" for s in worn):
         notes.append("≈ estimated: worn before this server knew the sensor (LibreView import or "
                      "older history). A new sensor leaves a gap of at least an hour, so its start "
@@ -625,45 +638,85 @@ CSV here. Readings that are already stored are skipped.</p>
 <button class="btn-ghost">Import</button></form>"""
 
 
-def _sensor_form(s: dict, error: str = "") -> str:
-    """The form for why a sensor ended early (a page of its own: the live
-    refresh of the account page would replace a form typed into there)."""
-    serial = f' · serial number <code>{esc(s["serial"])}</code>' if s["serial"] else ""
-    estimated = "" if s["source"] == "llu" else "≈ "
+def _reason_fields(s: dict) -> str:
     current = s.get("end_reason") or ""
     choices = [("", "Not specified")] + list(sensors.END_REASONS.items())
     radios = "".join(
         f'<label class="radio"><input type="radio" name="reason" value="{esc(k)}"'
         f'{" checked" if k == current else ""}><span>{esc(v)}</span></label>'
         for k, v in choices)
+    return f"""<fieldset><legend>Reason for an early end</legend>{radios}</fieldset>
+<label>Note <span class="muted">(optional, up to {sensors.NOTE_MAX} characters)</span>
+<textarea name="note" rows="3" maxlength="{sensors.NOTE_MAX}">{esc(s.get("end_note") or "")}</textarea></label>"""
+
+
+def _sensor_form(s: dict, error: str = "", ended_at: str | None = None) -> str:
+    """The page of one sensor: end the one worn now, record why a sensor
+    ended early, or undo a manual end. A page of its own, since the live
+    refresh of the account page would replace a form typed into there."""
+    link = f'/account/sensors/{s["started_s"]}'
+    serial = f' · serial number <code>{esc(s["serial"])}</code>' if s["serial"] else ""
+    estimated = "" if s["source"] == "llu" else "≈ "
     err = f'<p class="error">{esc(error)}</p>' if error else ""
-    return f"""<h1>Sensor {s["number"]}: ended early</h1>
+    if sensors.can_end(s):
+        now = times.fmt(int(libre.now_ms() / 1000))
+        return f"""<h1>End sensor {s["number"]}</h1>
+<div class="card"><p>Activated {estimated}{_when(s["started_s"])}{serial}. Last reading
+{_when(s["last_s"]) or "-"}; in use for <b>{s["days"]:.1f}</b> of {sensors.WEAR_DAYS} days.</p>
+<p class="muted">End the sensor once it has been removed or can no longer be used - without
+waiting for the next one. Ended before {sensors.WEAR_DAYS} days, it is marked as ended early;
+record the reason and add a note if helpful, for example for a replacement claim with the
+manufacturer. A manual end can be undone.</p>
+{err}<form method="post" action="{link}/end" class="stack">
+<label>Ended at <input type="datetime-local" name="ended_at" value="{esc(ended_at or now)}"
+min="{esc(times.fmt(s["started_s"] + 60))}" max="{esc(now)}" required></label>
+{_reason_fields(s)}
+<div class="actions"><button class="btn-danger">End sensor</button><a class="btn btn-ghost" href="/account">Cancel</a></div>
+</form></div>"""
+    title = {"early": "ended early", "full": "full wear period"}[s["ending"]]
+    reason = ""
+    if s["ending"] == "early":
+        reason = f"""<p class="muted">The sensor stopped before the end of its wear period. Record
+the reason and add a note if helpful - for example for a replacement claim with the
+manufacturer.</p>
+{err}<form method="post" action="{link}" class="stack">
+{_reason_fields(s)}
+<div class="actions"><button>Save</button><a class="btn btn-ghost" href="/account">Cancel</a></div>
+</form>"""
+    undo = ""
+    if s.get("ended_s"):
+        undo = f"""<h3>Manual end</h3><p class="muted">Ended manually {_when(s["ended_s"])}. If
+that was a mistake, reopen the sensor: it then counts as worn again, or as ended when the next
+sensor started.</p>
+<form method="post" action="{link}/reopen" class="form-inline"><button class="btn-ghost">Reopen sensor</button></form>"""
+    back = "" if reason else '<a class="btn" href="/account">Back to the account</a>'
+    return f"""<h1>Sensor {s["number"]}: {title}</h1>
 <div class="card"><p>Activated {estimated}{_when(s["started_s"])}{serial}. Last reading
 {_when(s["last_s"]) or "-"}, after <b>{s["days"]:.1f}</b> of {sensors.WEAR_DAYS} days.</p>
-<p class="muted">The sensor stopped before the end of its wear period. Record the reason
-and add a note if helpful - for example for a replacement claim with the manufacturer.</p>
-{err}<form method="post" action="/account/sensors/{s["started_s"]}" class="stack">
-<fieldset><legend>Reason</legend>{radios}</fieldset>
-<label>Note <span class="muted">(optional, up to {sensors.NOTE_MAX} characters)</span>
-<textarea name="note" rows="3" maxlength="{sensors.NOTE_MAX}">{esc(s.get("end_note") or "")}</textarea></label>
-<div class="actions"><button>Save</button><a class="btn btn-ghost" href="/account">Cancel</a></div>
-</form></div>"""
+{reason}{undo}{back}</div>"""
 
 
-def _early_sensor(uid: int, started: int) -> dict | None:
+def _page_sensor(uid: int, started: int) -> dict | None:
+    """A sensor with a page: the one worn now, or one that ended early or by hand."""
     s = next((s for s in sensors.history(uid) if s["started_s"] == started), None)
-    return s if s and s.get("ending") == "early" else None
+    if s and (sensors.can_end(s) or s.get("ending") == "early" or s.get("ended_s")):
+        return s
+    return None
+
+
+def _no_sensor_page(request: Request, user: dict) -> Response:
+    return page(request, "Sensor", '<h1>Sensor</h1><p class="error">There is nothing to record '
+                'for this sensor, or it is not stored.</p><a class="btn" href="/account">Back to '
+                'the account</a>', 404, user=user)
 
 
 async def get_sensor_ending(request: Request) -> Response:
     user, err = await signed_in(request)
     if err is not None:
         return err
-    s = _early_sensor(int(user["uid"]), request.path_params["started"])
+    s = _page_sensor(int(user["uid"]), request.path_params["started"])
     if s is None:
-        return page(request, "Sensor", '<h1>Sensor</h1><p class="error">This sensor did not end '
-                    'early, or it is not stored.</p><a class="btn" href="/account">Back to the '
-                    'account</a>', 404, user=user)
+        return _no_sensor_page(request, user)
     return page(request, f"Sensor {s['number']}", _sensor_form(s), user=user)
 
 
@@ -672,11 +725,9 @@ async def post_sensor_ending(request: Request) -> Response:
     if err is not None:
         return err
     uid = int(user["uid"])
-    s = _early_sensor(uid, request.path_params["started"])
-    if s is None:
-        return page(request, "Sensor", '<h1>Sensor</h1><p class="error">This sensor did not end '
-                    'early, or it is not stored.</p><a class="btn" href="/account">Back to the '
-                    'account</a>', 404, user=user)
+    s = _page_sensor(uid, request.path_params["started"])
+    if s is None or s.get("ending") != "early":
+        return _no_sensor_page(request, user)
     form = await request.form()
     reason, note = str(form.get("reason") or ""), str(form.get("note") or "")
     try:
@@ -684,6 +735,42 @@ async def post_sensor_ending(request: Request) -> Response:
     except ValueError as exc:
         s.update(end_reason=reason if reason in sensors.END_REASONS else None, end_note=note)
         return page(request, f"Sensor {s['number']}", _sensor_form(s, str(exc)), 400, user=user)
+    return RedirectResponse("/account#sensor", status_code=303)
+
+
+async def post_sensor_end(request: Request) -> Response:
+    user, err = await signed_in(request)
+    if err is not None:
+        return err
+    uid = int(user["uid"])
+    s = _page_sensor(uid, request.path_params["started"])
+    if s is None or not sensors.can_end(s):
+        return _no_sensor_page(request, user)
+    form = await request.form()
+    reason, note = str(form.get("reason") or ""), str(form.get("note") or "")
+    ended_at = str(form.get("ended_at") or "")
+    try:
+        try:
+            ended_s = times.from_local(datetime.fromisoformat(ended_at).replace(tzinfo=None))
+        except ValueError:
+            raise ValueError("Please enter when the sensor ended.") from None
+        sensors.end(uid, s["started_s"], ended_s, reason, note)
+    except ValueError as exc:
+        s.update(end_reason=reason if reason in sensors.END_REASONS else None, end_note=note)
+        return page(request, f"Sensor {s['number']}", _sensor_form(s, str(exc), ended_at), 400,
+                    user=user)
+    return RedirectResponse("/account#sensor", status_code=303)
+
+
+async def post_sensor_reopen(request: Request) -> Response:
+    user, err = await signed_in(request)
+    if err is not None:
+        return err
+    uid = int(user["uid"])
+    s = _page_sensor(uid, request.path_params["started"])
+    if s is None or not s.get("ended_s"):
+        return _no_sensor_page(request, user)
+    sensors.reopen(uid, s["started_s"])
     return RedirectResponse("/account#sensor", status_code=303)
 
 

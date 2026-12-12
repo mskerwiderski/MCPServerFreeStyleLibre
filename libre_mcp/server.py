@@ -165,6 +165,9 @@ def build_http_app() -> Starlette:
             Route("/account/import", web.post_import, methods=["POST"]),
             Route("/account/sensors/{started:int}", web.get_sensor_ending),
             Route("/account/sensors/{started:int}", web.post_sensor_ending, methods=["POST"]),
+            Route("/account/sensors/{started:int}/end", web.post_sensor_end, methods=["POST"]),
+            Route("/account/sensors/{started:int}/reopen", web.post_sensor_reopen,
+                  methods=["POST"]),
             # other apps' glucose, through MyAuth only (internal.py)
             Route("/internal/readings", internal.get_readings),
             Route("/internal/gmi", internal.get_gmi),

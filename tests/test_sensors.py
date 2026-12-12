@@ -229,3 +229,42 @@ def test_an_older_database_gets_the_ending_columns(tmp_path, monkeypatch):
         c.execute("INSERT INTO sensors (user_id, started_s, serial, source) VALUES (1, 5, 'X', 'llu')")
     db.init()
     assert sensors.all_of(1)[0]["end_reason"] is None
+
+
+def test_the_sensor_worn_now_can_be_ended_by_hand_and_reopened(connected, fake_llu):
+    now = fake_llu.now
+    (cur,) = sensors.history(connected, now=now)
+    assert sensors.can_end(cur) and cur["status"] == "running" and cur["ending"] is None
+    for when, message in ((cur["started_s"], "between"), (now + 3600, "between")):
+        with pytest.raises(ValueError, match=message):
+            sensors.end(connected, cur["started_s"], when, now=now)
+    with pytest.raises(ValueError, match="offered reasons"):
+        sensors.end(connected, cur["started_s"], now, "broken", now=now)
+    ended = sensors.end(connected, cur["started_s"], now - 12 * 3600, "failed", "Error 365",
+                        now=now)
+    assert (ended["status"], ended["ending"], ended["days"]) == ("ended", "early", 2.5)
+    assert (ended["end_reason"], ended["end_note"], ended["ended_s"]) == (
+        "failed", "Error 365", now - 12 * 3600)
+    assert not sensors.can_end(ended)
+    with pytest.raises(ValueError, match="only once"):
+        sensors.end(connected, cur["started_s"], now, now=now)
+    sensors.set_ending(connected, cur["started_s"], "implausible", "", now=now)   # still editable
+    run(libre.refresh(connected))                            # LibreLinkUp still reports it
+    assert sensors.history(connected, now=now)[0]["status"] == "ended"
+    back = sensors.reopen(connected, cur["started_s"], now=now)
+    assert (back["status"], back["ending"], back["ended_s"]) == ("running", None, None)
+    with pytest.raises(ValueError, match="not ended by hand"):
+        sensors.reopen(connected, cur["started_s"], now=now)
+
+
+def test_a_sensor_ended_by_hand_after_its_wear_period_is_full(user_id):
+    now = int(time.time())
+    sensors.seen(user_id, "0M00LANG", now - 16 * DAY, now=now)
+    readings.add(user_id, segment(now - 16 * DAY + 3600, now), "csv")
+    s = sensors.end(user_id, now - 16 * DAY, now - 12 * 3600, now=now)
+    assert (s["ending"], s["days"]) == ("full", 15.5)
+    sensors.seen(user_id, "0M00NEU", now - 600, now=now)       # the next one: the manual end stays
+    old, new = sensors.history(user_id, now=now)
+    assert (old["ending"], old["days"], new["ending"]) == ("full", 15.5, None)
+    with pytest.raises(ValueError, match="only once"):
+        sensors.end(user_id, old["started_s"], now, now=now)

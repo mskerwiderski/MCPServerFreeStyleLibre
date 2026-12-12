@@ -278,8 +278,9 @@ def test_the_reason_for_an_early_end_is_recorded_on_its_own_page(anja, connected
     assert f'href="/account/sensors/{early["started_s"]}">Add reason</a>' in page
     form = anja.get(f"/account/sensors/{early['started_s']}").text
     assert "Sensor 2: ended early" in form and 'value="signal_loss"' in form
-    for started in (full["started_s"], cur["started_s"], 1):
+    for started in (full["started_s"], 1):
         assert anja.get(f"/account/sensors/{started}").status_code == 404
+    assert "End sensor 3" in anja.get(f"/account/sensors/{cur['started_s']}").text
     url = f"/account/sensors/{early['started_s']}"
     r = anja.post(url, data={"reason": "detached"}, headers={"Origin": "https://libre.example:1010"})
     assert r.status_code == 403 and sensors.all_of(connected)[1]["end_reason"] is None
@@ -292,3 +293,33 @@ def test_the_reason_for_an_early_end_is_recorded_on_its_own_page(anja, connected
     assert "Signal loss" in page and "No readings after day 4 &lt;sic&gt;" in page
     assert f'href="{url}">Edit</a>' in page
     assert 'value="signal_loss" checked' in anja.get(url).text
+
+
+def test_the_sensor_worn_now_is_ended_and_reopened_on_its_page(anja, connected, fake_llu):
+    from libre_mcp import sensors, times
+    (cur,) = sensors.history(connected)
+    url = f"/account/sensors/{cur['started_s']}"
+    page = anja.get("/account").text
+    assert f'href="{url}">End sensor</a>' in page
+    form = anja.get(url).text
+    assert "End sensor 1" in form and 'type="datetime-local" name="ended_at"' in form
+    assert 'value="failed"' in form and "Sensor failure" in form
+    r = anja.post(url + "/end", data={"ended_at": "yesterday"}, headers=SAME_ORIGIN)
+    assert r.status_code == 400 and "Please enter when the sensor ended" in r.text
+    r = anja.post(url + "/end", data={"ended_at": "2020-01-01T10:00", "note": "kept"},
+                  headers=SAME_ORIGIN)
+    assert r.status_code == 400 and "between" in r.text and ">kept</textarea>" in r.text
+    when = times.fmt(fake_llu.now - 7200)
+    r = anja.post(url + "/end", data={"ended_at": when, "reason": "failed",
+                                      "note": "Sensor error in the app"},
+                  headers=SAME_ORIGIN, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/account#sensor"
+    page = anja.get("/account").text
+    assert '<span class="badge warn">Ended early</span> Sensor failure' in page
+    assert f"Ended manually {when.replace('T', ' ')}" in page and ">End sensor</a>" not in page
+    assert anja.post(url + "/end", data={"ended_at": when}, headers=SAME_ORIGIN).status_code == 404
+    form = anja.get(url).text
+    assert "Sensor 1: ended early" in form and "Reopen sensor" in form
+    r = anja.post(url + "/reopen", headers=SAME_ORIGIN, follow_redirects=False)
+    assert r.status_code == 303 and sensors.history(connected)[0]["status"] == "running"
+    assert anja.post(url + "/reopen", headers=SAME_ORIGIN).status_code == 404

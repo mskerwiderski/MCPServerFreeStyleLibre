@@ -99,9 +99,11 @@ the other: a reading belongs to the sensor that started last before it.
   while a reported sensor was running counts as lost data, not as a change.
 
 Once the next sensor is activated, the previous one is marked **full wear
-period** (it measured for its 15 days) or **ended early**. For an early end the
-account page lets you record the reason - signal loss, detached, implausible
-readings - and/or a note of your own; `list_sensors` reports both.
+period** (it measured for its 15 days) or **ended early**. The sensor worn now
+can also be ended by hand on the account page, without waiting for the next one
+(and reopened if that was a mistake). For an early end you can record the
+reason - signal loss, sensor failure, detached, implausible readings - and/or a
+note of your own; `list_sensors` reports both.
 
 Every answer with readings names the sensors behind them, and the period tools
 take `sensor` to stay with one.
